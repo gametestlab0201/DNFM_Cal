@@ -12795,6 +12795,9 @@
     }
 
     function openNoticeModal_mobile() {
+      // Notice enabled: change to true to restore.
+      const NOTICE_ENABLED = false;
+      if (!NOTICE_ENABLED) return;
       _renderNotice_mobile();
       initNoticeModalPages_mobile();
       setNoticeModalPage_mobile(1);
@@ -21017,6 +21020,13 @@ function buildSynergyPayloadMobile() {
 
     // ====== 서버 연동 (fpreset_*) ======
     async function refreshFpresetList_mobile() {
+      // 저장슬롯 권한이 없는 이용자는 목록 API 호출 생략
+      if (_getMobilePresetMaxSlot() <= 0) {
+        presetSlots.data = {};
+        updatePresetButtonsUI();
+        return;
+      }
+
       try {
         const res = await apiJSON('fpreset_list', {});
         if (!res || !res.ok) throw new Error(res?.error || 'fpreset_list_fail');
