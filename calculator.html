@@ -7557,6 +7557,7 @@
 
     /* Circular icon */
     .st2-skill {
+      position: relative; /* [3337] 선행스킬 잠금 오버레이 기준 */
       width: clamp(68px, 7.6vw, 92px);
       height: clamp(68px, 7.6vw, 92px);
       border-radius: 999px;
@@ -7575,6 +7576,25 @@
       height: 100%;
       object-fit: cover;
       border-radius: 999px;
+    }
+
+    /* [3337] 선행스킬 미습득 자물쇠: 원본 PNG의 투명 여백을 감안해 확대.
+       실제 자물쇠 모양은 원형 스킬 아이콘 높이의 약 38%를 차지한다. */
+    .st2-skill .st2-prereq-lock {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 210%;
+      height: 210%;
+      transform: translate(-50%, -50%);
+      object-fit: contain;
+      border-radius: 0;
+      opacity: 1;
+      z-index: 2;
+      pointer-events: none;
+    }
+    .st2-skill .st2-prereq-lock[hidden] {
+      display: none !important;
     }
 
     /* ✅ TP 유무와 관계없이 스킬 이미지/스킬명을 동일한 중앙 위치에 정렬 */
@@ -16564,6 +16584,102 @@ showModal($uniqueEffectModal, false);
     }
 
     /* ===== 렌더러 교체 ===== */
+    // 퇴마사 선행스킬: 이름의 공백 및 하이픈 표기 차이 허용.
+    function exorcistPrereqNameKey(name) {
+      return String(name ?? '').normalize('NFC')
+        .replace(/[\s\uFEFF\u200B-\u200D\u2060_\-–—]/g, '');
+    }
+
+    function exorcistPrereqMap() {
+      return new Map([
+        ['지의 식신 - 현무', '열의 식신 - 주작'],
+        ['공의 식신 - 백호', '지의 식신 - 현무'],
+        ['해의 식신 - 창룡', '공의 식신 - 백호'],
+        ['역린격', '무쌍격'],
+        ['대회전격', '저 하늘의 별'],
+      ].map(([child, parent]) => [exorcistPrereqNameKey(child), parent]));
+    }
+
+    // 상위 조건까지 재귀 확인: 잘못 저장된 중간 스킬도 연쇄 해금하지 않음.
+    function exorcistPrereqOpen(name, getLv, rules) {
+      const parent = rules.get(exorcistPrereqNameKey(name));
+      if (!parent) return true;
+      return getLv(parent) >= 1 && exorcistPrereqOpen(parent, getLv, rules);
+    }
+
+    // [3336] PC UI/저장/계산 직전 공통 선행조건 처리.
+    function exorcistPrereqContextPc(st, rows) {
+      const active = exorcistPrereqNameKey(st?.currentCharacter?.name) === '퇴마사' ||
+        (!st?.currentCharacter?.name && exorcistPrereqNameKey(st?.CurrentSumStats?.CharName) === '퇴마사');
+      const rules = active ? exorcistPrereqMap() : new Map();
+      const getLv = name => {
+        const key = exorcistPrereqNameKey(name);
+        let lv = 0;
+        for (const r of rows) {
+          if (exorcistPrereqNameKey(r.name) !== key) continue;
+          const value = Number(st.skillLv?.[r.id] ?? r.minLv ?? 0) || 0;
+          lv = Math.max(lv, value);
+        }
+        return lv;
+      };
+      return {
+        active, rules,
+        open: name => exorcistPrereqOpen(name, getLv, rules),
+      };
+    }
+
+    function enforceExorcistPrereqsPc(st, rows) {
+      const ctx = exorcistPrereqContextPc(st, rows);
+      if (!ctx.active) return false;
+      st.skillLv ||= {};
+      st.skillTpLv ||= {};
+      // 의존 스킬은 조건 미충족 때 반드시 0이어야 함.
+      const locked = new Set([...ctx.rules.keys()].filter(k => !ctx.open(k)));
+      let changed = false;
+      for (const r of rows) {
+        if (!locked.has(exorcistPrereqNameKey(r.name))) continue;
+        if (Number(st.skillLv[r.id] || 0) || Number(st.skillTpLv[r.id] || 0)) changed = true;
+        st.skillLv[r.id] = 0;
+        st.skillTpLv[r.id] = 0;
+      }
+
+      // 이전 PC/모바일 저장본이 다음 렌더에서 잠긴 스킬을 되살리지 않도록 정리.
+      const cc = st.currentCharacter || {};
+      const owner = exorcistPrereqNameKey(String(cc.jobGroupLabel || cc.jobGroup || '') + String(cc.name || ''))
+        || exorcistPrereqNameKey(st.CurrentSumStats?.ownerKey);
+      for (const [ownerKey, tree] of Object.entries(st.skillTrees || {})) {
+        if (!tree || typeof tree !== 'object' || exorcistPrereqNameKey(ownerKey) !== owner) continue;
+        for (const skillName of Object.keys(tree)) {
+          const stripped = (typeof _stripPcSkillKeyToName_pc === 'function'
+          ? _stripPcSkillKeyToName_pc(skillName) : skillName).replace(/^SK_\d+_/, '');
+          if (locked.has(exorcistPrereqNameKey(stripped))) {
+            delete tree[skillName];
+            changed = true;
+          }
+        }
+      }
+
+      // 사용량을 현재 맵 기준으로 재계산하여 SP/TP 중복 환급/누락 방지.
+      let usedSp = 0, usedTp = 0;
+      for (const r of rows) {
+        const min = Number(r.minLv || 0) || 0;
+        const lv = Number(st.skillLv[r.id] ?? min) || 0;
+        const tp = Number(st.skillTpLv[r.id] || 0) || 0;
+        usedSp += Math.max(0, lv - min) * (Number(r.sp) || 0);
+        usedTp += Math.max(0, tp) * (Number(r.tpCost) || 0);
+      }
+      st.sp ||= {};
+      st.tp ||= {};
+      st.sp.total = Number(cc.sp ?? st.sp.total ?? 0) || 0;
+      st.tp.total = Number(cc.tp ?? st.tp.total ?? 0) || 0;
+      st.sp.left = window.__IS_RESEARCH_USER__ ? 0 : Math.max(0, st.sp.total - usedSp);
+      st.tp.left = Math.max(0, st.tp.total - usedTp);
+      st.stUsedSP = usedSp;
+      st.stUsedTP = usedTp;
+      return changed;
+    }
+
+
     async function renderSkillTreeBands() {
       const wrap = document.getElementById('stGrid');
       wrap.className = 'st2-wrap';
@@ -16656,6 +16772,14 @@ showModal($uniqueEffectModal, false);
           };
         });
 
+
+      // 퇴마사 선행조건 대상은 수동 습득 스킬로 취급 (미습득 최소 0).
+      const exorcistCtx = exorcistPrereqContextPc(state, list);
+      if (exorcistCtx.active) {
+        for (const skill of list) {
+          if (exorcistCtx.rules.has(exorcistPrereqNameKey(skill.name))) skill.minLv = 0;
+        }
+      }
 
       // (4) ST2 전역에 반영
       ST2.rows = list;
@@ -16966,6 +17090,14 @@ showModal($uniqueEffectModal, false);
       // ✅ 각 스킬 타일의 버튼 비활성화 상태를 한꺼번에 다시 계산하기 위한 배열
       const skillTileRefreshers = [];
       const refreshAllSkillTileButtons = () => {
+        if (exorcistCtx.active) {
+          const changed = enforceExorcistPrereqsPc(state, list);
+          if (changed) {
+            syncSkillTreesFromLvMaps_pc();
+            onSkillTreeChanged();
+          }
+          renderSpTp();
+        }
         for (const fn of skillTileRefreshers) {
           try { fn(); } catch (_) { }
         }
@@ -17098,6 +17230,7 @@ showModal($uniqueEffectModal, false);
         const target = clampSkill(s, v);
         const cur = getSkill(s);
         const delta = target - cur;
+        if (delta > 0 && !exorcistCtx.open(s.name)) return;
         const perSp = Number(s.sp || 0);
         if (delta > 0) {
           // ★ 팔콘 4종 상호배제: 이미 다른 팔콘이 찍혀 있으면 증가 차단
@@ -17152,6 +17285,7 @@ showModal($uniqueEffectModal, false);
         if (!(unit > 0)) return;
         const target = clampTp(v);
         const cur = getTp(s);
+        if (target > cur && !exorcistCtx.open(s.name)) return;
         if (target > cur) {
           // ★ 팔콘 4종 상호배제: SP 미습득 상태에서 다른 팔콘이 이미 찍혀 있으면 TP 증가 차단
           if (isFalconGroupedSkill(s)) {
@@ -17364,6 +17498,16 @@ showModal($uniqueEffectModal, false);
       }
 
 
+      // 저장슬롯/스킬 초기화/계산 직전 렌더에서도 선행조건을 강제.
+      if (exorcistCtx.active) {
+        const changed = enforceExorcistPrereqsPc(state, list);
+        if (changed) {
+          syncSkillTreesFromLvMaps_pc();
+          onSkillTreeChanged();
+        }
+        renderSpTp();
+      }
+
       // (6) 스킬 밴드 UI 구성
       wrap.innerHTML = '';
       levels.forEach(lvl => {
@@ -17454,6 +17598,19 @@ showModal($uniqueEffectModal, false);
           img.alt = s.name;
           img.src = s.img || '';
           icon.appendChild(img);
+
+          // [3337] 선행스킬 대상에만 자물쇠 이미지 추가 (일반 스킬에는 추가하지 않음).
+          let prereqLockImg = null;
+          if (exorcistCtx.rules.has(exorcistPrereqNameKey(s.name))) {
+            prereqLockImg = document.createElement('img');
+            prereqLockImg.className = 'st2-prereq-lock';
+            prereqLockImg.src = 'img/etc/자물쇠.png';
+            prereqLockImg.alt = '';
+            prereqLockImg.setAttribute('aria-hidden', 'true');
+            prereqLockImg.draggable = false;
+            prereqLockImg.hidden = true;
+            icon.appendChild(prereqLockImg);
+          }
 
           // ✅ 아이콘 + 충전 UI 래퍼
           const iconRow = document.createElement('div');
@@ -17677,6 +17834,21 @@ showModal($uniqueEffectModal, false);
               btnTpMax.disabled = !canRaiseTpOne;
               btnTpMinus.disabled = (tp <= 0);
               btnTpMin.disabled = (tp <= 0);
+            }
+
+            // 선행조건 미충족: 아이콘과 이름을 흐리게 표시하고 모든 SP/TP 버튼 비활성화.
+            if (exorcistCtx.rules.has(exorcistPrereqNameKey(s.name))) {
+              const locked = !exorcistCtx.open(s.name);
+              // 원본 스킬 이미지만 흐리게 처리하고 자물쇠는 선명하게 유지.
+              img.style.opacity = locked ? '0.4' : '';
+              if (prereqLockImg) prereqLockImg.hidden = !locked;
+              nameEl.style.opacity = locked ? '0.55' : '';
+              const need = exorcistCtx.rules.get(exorcistPrereqNameKey(s.name));
+              tile.title = locked ? ('선행스킬: ' + need + ' 1레벨 이상 필요') : '';
+              if (locked) {
+                for (const btn of [btnSkillPlus, btnSkillMax, btnSkillMinus, btnSkillMin,
+                  btnTpPlus, btnTpMax, btnTpMinus, btnTpMin]) btn.disabled = true;
+              }
             }
           };
 
@@ -18556,6 +18728,10 @@ showModal($uniqueEffectModal, false);
     }
 
     async function saveSkillSelections() {
+      if (exorcistPrereqContextPc(state, ST2.rows || []).active) {
+        enforceExorcistPrereqsPc(state, ST2.rows || []);
+        renderSpTp();
+      }
       const arr = [];
 
       // ✅ 남격투가스트라이커 충전 시간 저장용
@@ -26286,6 +26462,7 @@ try {
       const critVal = pick(S.phys_crit, S.mag_crit);
 
       const finalCritPct = pick(S.final_phys_crit, S.final_mag_crit);
+      const exorcistTotal = S.exorcistWeaponSwitch === true;
 
       // 기타 값 (백엔드 flat 영문 키 사용)
       const addDmgPct = (S.fin_add_damage ?? S.add_damage ?? 0);
@@ -26322,7 +26499,7 @@ try {
       statListEl.appendChild(show(atkPctLabel, showPct(atkPctVal)));
       statListEl.appendChild(show(mainPctLabel, showPct(mainPctVal)));
       statListEl.appendChild(show(critLabel, showNumInt(critVal)));
-      statListEl.appendChild(show('최종 크리티컬', fmtPct(finalCritPct)));
+      statListEl.appendChild(show('최종 크리티컬', fmtPct(finalCritPct, exorcistTotal ? 2 : 1)));
       statListEl.appendChild(show('속성강화', elemText));
       statListEl.appendChild(showStatusDamage(mainStatLabel, statusDamageParts));
       statListEl.appendChild(show('이동속도', fmtPct(moveSpeedVal)));
@@ -28093,6 +28270,22 @@ try {
 
       // 현재 선택 캐릭터의 공격 분류를 '물리' / '마법'로 변환
       function jobGroupKeyFromState() {
+        // [3334] 퇴마사 추천 마봉은 무기 종류 또는 마지막 서버 계산 결과 기준.
+        if (String(state?.currentCharacter?.name ?? '').trim().replace(/\s+/g, '') === '퇴마사') {
+          const weapon = state?.selections?.weapon || {};
+          const type = String(weapon.type || '').replace(/\s+/g, '');
+          if (type === '염주') return '마법';
+          if (type === '배틀액스') return '물리';
+
+          const last = state?.CurrentSumStats;
+          if (last?.exorcistWeaponSwitch &&
+              String(last.exorcistWeaponName || '').trim() === String(weapon.name || '').trim() &&
+              (last.powerType === '물리' || last.powerType === '마법')) {
+            return last.powerType;
+          }
+          // 기타 무기/미착용에서 최종 공격력 정보가 아직 없으면 추측하지 않음.
+          return null;
+        }
         const p = String(state?.currentCharacter?.power ?? '').trim();
         // 다양한 표기 허용
         if (p === 'mag' || p === '마법' || p === 'magic') return '마법';
@@ -28186,6 +28379,11 @@ try {
         const jobKey = (typeof jobGroupKeyFromState === 'function')
           ? jobGroupKeyFromState()   // '물리' 또는 '마법' 문자열 반환
           : '물리';
+
+        if (!jobKey) {
+          alert('퇴마사는 현재 무기의 공격 유형을 판단하려면 먼저 데미지를 계산해 주세요.');
+          return;
+        }
 
         const targetCodes = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6'];
 
@@ -32321,6 +32519,10 @@ try {
 
         // canonical skillTrees를 방금 재구성한 PC ST2 id 맵으로 다시 확정한다.
         ensureFinalSkillMapsFromCanonicalTree_pc();
+        if (exorcistPrereqContextPc(state, ST2.rows || []).active) {
+          enforceExorcistPrereqsPc(state, ST2.rows || []);
+          renderSpTp();
+        }
 
         const skillStatePayload = buildFinalSkillStatePayload();
         const skillUsesPayload = buildFinalSkillUsesPayload(skillStatePayload.ownerKey);
@@ -32522,8 +32724,10 @@ try {
         // const dmgFlags = _getSpecialDamageFlags();  // ← 삭제(중복)
 
         // ✅ coeffs
-        const powerHint = (p || charPayload?.power || state?.currentCharacter?.power || '');
         const coeffsForAdj = (resCompute && typeof resCompute.coeffs === 'object' && resCompute.coeffs) ? resCompute.coeffs : {};
+        const powerHint = coeffsForAdj.exorcistWeaponSwitch
+          ? coeffsForAdj.powerType
+          : (p || charPayload?.power || state?.currentCharacter?.power || '');
 
         // ✅ 백엔드가 이미 크리100 적용했다면 프론트 비율보정은 1로 고정 (중복 방지)
         const backendCritApplied = !!(coeffsForAdj.forceCrit100Applied);

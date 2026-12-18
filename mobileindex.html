@@ -3198,6 +3198,7 @@
 
     /* (추가) 스킬 아이콘 */
     .skill-icon {
+      position: relative;
       width: 36px;
       height: 36px;
       border-radius: 8px;
@@ -3212,6 +3213,22 @@
       object-fit: cover;
       display: block;
     }
+
+    /* [1201] 퇴마사 선행스킬 자물쇠 (PC와 동일 이미지) */
+    .skill-icon > img.skill-prereq-lock {
+      position: absolute;
+      width: 210%;
+      height: 210%;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      object-fit: contain;
+      pointer-events: none;
+      z-index: 2;
+    }
+    .skill-icon > img.skill-prereq-lock[hidden] { display: none !important; }
+    .skill-row.is-prereq-locked .skill-icon > img:not(.skill-prereq-lock) { opacity: .4; }
+    .skill-row.is-prereq-locked .skill-name { opacity: .55; }
 
     .skill-name {
       font-size: 14px;
@@ -11137,6 +11154,77 @@
       return (job + nm).replace(/\s+/g, '');
     }
 
+    // [1201] 퇴마사 선행스킬: PC와 동일한 조건 및 연쇄 잠금.
+    function exorcistSkillKeyMobile(name) {
+      return String(name ?? '').normalize('NFC').split(/\||::/).pop()
+        .replace(/^SK_\d+_/, '').replace(/[\s\uFEFF\u200B-\u200D\u2060_\-–—]/g, '');
+    }
+
+    function isExorcistMobile(charKey) {
+      return exorcistSkillKeyMobile(charKey).endsWith('퇴마사');
+    }
+
+    function exorcistPrereqRulesMobile() {
+      return new Map([
+        ['지의 식신 - 현무', '열의 식신 - 주작'],
+        ['공의 식신 - 백호', '지의 식신 - 현무'],
+        ['해의 식신 - 창룡', '공의 식신 - 백호'],
+        ['역린격', '무쌍격'],
+        ['대회전격', '저 하늘의 별'],
+      ].map(([child, parent]) => [exorcistSkillKeyMobile(child), parent]));
+    }
+
+    function exorcistPrereqOpenMobile(name, store, rules = exorcistPrereqRulesMobile()) {
+      const parent = rules.get(exorcistSkillKeyMobile(name));
+      if (!parent) return true;
+      const parentKey = exorcistSkillKeyMobile(parent);
+      const learned = Object.entries(store || {}).some(([key, node]) =>
+        exorcistSkillKeyMobile(key) === parentKey &&
+        Number(node?.spLv ?? node?.lv ?? node?.level ?? 0) >= 1);
+      return learned && exorcistPrereqOpenMobile(parent, store, rules);
+    }
+
+    function enforceExorcistPrereqsMobile(store, charKey) {
+      if (!isExorcistMobile(charKey) || !store) return;
+      const rules = exorcistPrereqRulesMobile();
+      for (const [name, node] of Object.entries(store)) {
+        if (!node || typeof node !== 'object' || !rules.has(exorcistSkillKeyMobile(name))) continue;
+        node.spMin = 0;
+        if (exorcistPrereqOpenMobile(name, store, rules)) continue;
+        node.spLv = 0;
+        node.tpLv = 0;
+        for (const field of ['lv', 'level', 'tp']) {
+          if (field in node) node[field] = 0;
+        }
+      }
+    }
+
+    function refreshExorcistPrereqsMobile(store, charKey, listEl) {
+      if (!isExorcistMobile(charKey)) return;
+      enforceExorcistPrereqsMobile(store, charKey);
+      const rules = exorcistPrereqRulesMobile();
+      for (const row of listEl?.querySelectorAll('.skill-row') || []) {
+        const name = row.dataset.skill;
+        const parent = rules.get(exorcistSkillKeyMobile(name));
+        if (!parent) continue;
+        const locked = !exorcistPrereqOpenMobile(name, store, rules);
+        const node = store[name] || {};
+        row.classList.toggle('is-prereq-locked', locked);
+        row.title = locked ? '선행스킬: ' + parent + ' 1레벨 이상' : '';
+        const lock = row.querySelector('.skill-prereq-lock');
+        if (lock) lock.hidden = !locked;
+        for (const btn of row.querySelectorAll('button[data-act]')) {
+          const act = btn.dataset.act || '';
+          if (act.startsWith('sp-')) btn.disabled = locked;
+          if (act.startsWith('tp-')) btn.disabled = locked || !(node.tpMax > 0 && node.tpCost > 0);
+        }
+        for (const type of ['sp', 'tp']) {
+          const val = row.querySelector('.skill-val[data-val="' + type + '"]');
+          if (val) val.textContent = String(node[type + 'Lv'] ?? 0);
+        }
+      }
+    }
+
     function _syncStrikerBoneCrusherFromLowKick_mobile() {
       const s = (window.state || (window.state = {}));
       const charKey = _getCurrentCharKey() || '__nochar__';
@@ -11483,7 +11571,7 @@
 
         listEl.addEventListener('click', (e) => {
           const btn = e.target?.closest?.('button[data-act]');
-          if (!btn) return;
+          if (!btn || btn.disabled) return;
 
           const row = btn.closest('.skill-row');
           if (!row) return;
@@ -11610,6 +11698,7 @@
           s.skillTrees[charKey] = s.skillTrees[charKey] || {};
           const store = s.skillTrees[charKey];
 
+          if (isExorcistMobile(charKey) && !exorcistPrereqOpenMobile(skillName, store)) return;
           const cur = store[skillName] || { spLv: 0, tpLv: 0, spMin: 0, spMax: 0, tpMax: 0 };
 
           // ✅ 남격투가스트라이커 충전 조작
@@ -11716,6 +11805,7 @@
             }
           }
 
+          refreshExorcistPrereqsMobile(store, charKey, listEl);
           updateSkillRemainBar();
         });
 
@@ -12024,6 +12114,8 @@
 
       const ownerKeyNow = String(charKey || '').trim().replace(/\s+/g, '');
       const isBlade = (ownerKeyNow === '여귀검사블레이드');
+      const isExorcist = isExorcistMobile(charKey);
+      const exorcistRules = isExorcist ? exorcistPrereqRulesMobile() : new Map();
 
       // ✅ 남격투가 스트리트파이터: 격폭 주기 드롭다운 표시 대상
       const isMaleStreetFighter = (
@@ -12107,10 +12199,10 @@
           : (String(r?.show ?? r?.['노출여부'] ?? '').trim() === '1');
         if (!visible) return false;
 
-        // 3) 무기종류 필터 (남거너스핏파이어에만 적용)
+        // 3) 무기종류 필터 (남거너스핏파이어 및 퇴마사)
         //    - row의 무기종류 컬럼명이 weaponKind / 무기종류 중 무엇이든 대응
         //    - 공란이면 공통스킬로 간주하여 항상 노출
-        if (charKey === '남거너스핏파이어') {
+        if (charKey === '남거너스핏파이어' || (isExorcist && weaponTypeForSkill)) {
           const rowWeapon = String(
             r?.weaponKind ?? r?.['weaponKind'] ?? r?.['무기종류'] ?? ''
           ).trim();
@@ -12210,13 +12302,23 @@
         if (!skillName) continue;
 
         const normSkillName = String(skillName || '').replace(/\s+/g, '');
+        const hasExorcistPrereq = exorcistRules.has(exorcistSkillKeyMobile(skillName));
+        // PC 프리셋의 SK_번호 접두사 및 공백/하이픈 표기 차이를 정리.
+        if (isExorcist && (hasExorcistPrereq ||
+          [...exorcistRules.values()].some(name => exorcistSkillKeyMobile(name) === exorcistSkillKeyMobile(skillName)))) {
+          for (const key of Object.keys(store)) {
+            if (key === skillName || exorcistSkillKeyMobile(key) !== exorcistSkillKeyMobile(skillName)) continue;
+            if (!store[skillName]) store[skillName] = store[key];
+            delete store[key];
+          }
+        }
         // ✅ 스트라이커: 본 크러셔는 SP 직접 조작 불가 + SP 소모 0
         const isBoneCrusher = (isStriker && normSkillName === '본크러셔');
 
         // ✅ 여거너메카닉: G 마그네틱은 SP 직접 조작 불가 + SP 소모 0 (싱크로:코로나와 동일화)
         const isGMagnetic = (isFMech && normSkillName === 'G마그네틱');
 
-        const spMin = _getSkillMin(r);
+        const spMin = hasExorcistPrereq ? 0 : _getSkillMin(r);
         const spMax = _getSkillMax(r);
         const tpMax = _getSkillTPCap(r);
 
@@ -12246,8 +12348,8 @@
         }
 
         const cur = store[skillName] || {};
-        const spLv = _clamp(cur.spLv ?? spMin, spMin, spMax);
-        const tpLv = _clamp(cur.tpLv ?? 0, 0, tpMax);
+        const spLv = _clamp(cur.spLv ?? cur.lv ?? cur.level ?? spMin, spMin, spMax);
+        const tpLv = _clamp(cur.tpLv ?? cur.tp ?? 0, 0, tpMax);
 
         // ✅ 남격투가스트라이커 충전스킬 여부
         const isChargeSkill = isStriker && isChargeSkillRowMobile(r);
@@ -12281,17 +12383,27 @@
         left.className = 'skill-left';
 
         const imgSrc = _getSkillImg(r);
-        if (imgSrc) {
+        if (imgSrc || hasExorcistPrereq) {
           const icon = document.createElement('div');
           icon.className = 'skill-icon';
 
-          const img = document.createElement('img');
-          img.alt = skillName;
-          img.loading = 'lazy';
-          img.decoding = 'async';
-          img.src = imgSrc;
-
-          icon.appendChild(img);
+          if (imgSrc) {
+            const img = document.createElement('img');
+            img.alt = skillName;
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.src = imgSrc;
+            icon.appendChild(img);
+          }
+          if (hasExorcistPrereq) {
+            const lock = document.createElement('img');
+            lock.className = 'skill-prereq-lock';
+            lock.src = 'img/etc/자물쇠.png';
+            lock.alt = '선행스킬 필요';
+            lock.hidden = true;
+            lock.draggable = false;
+            icon.appendChild(lock);
+          }
           left.appendChild(icon);
         }
 
@@ -12424,6 +12536,7 @@
       }
 
       listEl.appendChild(frag);
+      refreshExorcistPrereqsMobile(store, charKey, listEl);
 
       // ✅ 스킬명이 오른쪽 SP/TP 영역을 침범하지 않도록 실제 가용 폭에 맞춰 자동 축소
       requestAnimationFrame(() => {
@@ -18326,6 +18439,7 @@
       // Page4와 동일하게 "ownerKey(=charKey)"로 읽어야 한다
       const charKey = String(s.currentCharacter?.ownerKey || ownerKey || '').trim().replace(/\s+/g, '');
       const tree = (s.skillTrees && charKey && s.skillTrees[charKey]) ? s.skillTrees[charKey] : {};
+      enforceExorcistPrereqsMobile(tree, charKey);
 
       const skills = [];
       for (const [name, v] of Object.entries(tree)) {
@@ -19538,7 +19652,7 @@ function buildSynergyPayloadMobile() {
         jobGroup: String(c.jobGroupLabel || c.jobGroup || '').trim(),
         sp: Number(c.sp ?? 0),
         tp: Number(c.tp ?? 0),
-        power: c.power || 'physical',
+        power: String(c.name || '').trim().replace(/\s+/g, '') === '퇴마사' ? '전환' : (c.power || 'physical'),
       };
 
       if (!charPayload.name || !charPayload.jobGroup) {
@@ -19862,6 +19976,7 @@ function buildSynergyPayloadMobile() {
           }
         }
 
+        enforceExorcistPrereqsMobile(tree, ownerKey || _getCurrentCharKey());
         const skills = [];
         for (const [skillKey, v] of Object.entries(tree)) {
           const lv = Number(v?.spLv ?? v?.lv ?? v?.level ?? 0);
@@ -21740,6 +21855,7 @@ function buildSynergyPayloadMobile() {
 
       // ✅ 스킬 표준 필드: skillTrees
       snap.skillTrees = _buildCanonicalSkillTrees_mobile(snap, charKey);
+      enforceExorcistPrereqsMobile(snap.skillTrees?.[charKey], charKey);
 
       // ✅ 구형/보조맵은 저장본에서 제거
       delete snap.skillLv;

@@ -3177,10 +3177,27 @@
       return keys;
     }
 
-    function collectVariants(rows) {
+    // [1491] 보조장비/마법석의 삭룡 갈리아르 접두사 에픽은 기본 에픽 후보에서 제외.
+    // PC 계산기 특수장비 드롭다운의 '없음'과 동일한 접두사 구분을 사용한다.
+    function isUpgradedSpecialEpic(row, slotKey) {
+      const prefixes = slotKey === 'sub'
+        ? ['돌풍', '여우', '폭풍', '허기', '밀짚']
+        : slotKey === 'magestone'
+          ? ['영원', '수인', '흡혈', '자매', '마녀']
+          : [];
+      if (!prefixes.length || normalizeRarityKey(row?.rarity) !== 'epic') return false;
+
+      const columnPrefix = norm(row?.prefix || row?._raw?.['접두사'] || row?._raw?.prefix)
+        .replace(/^\[|\]$/g, '').trim();
+      const namePrefix = norm(row?.name).match(/^\[([^\]]+)\]/)?.[1]?.trim() || '';
+      return prefixes.includes(columnPrefix) || prefixes.includes(namePrefix);
+    }
+
+    function collectVariants(rows, slotKey) {
       const variants = { unique: null, epic: null, exceed: null };
       rows.forEach((row) => {
         const rarityKey = normalizeRarityKey(row.rarity);
+        if (isUpgradedSpecialEpic(row, slotKey)) return;
         if (rarityKey && !variants[rarityKey]) variants[rarityKey] = row;
       });
       return variants;
@@ -3239,8 +3256,9 @@
     }
 
     function makeItemFromCandidates(slotKey, candidates) {
-      const variants = collectVariants(candidates);
-      const baseRow = variants.unique || variants.epic || variants.exceed || candidates[0] || null;
+      const variants = collectVariants(candidates, slotKey);
+      const baseRow = variants.unique || variants.epic || variants.exceed ||
+        candidates.find(row => !isUpgradedSpecialEpic(row, slotKey)) || null;
       return {
         slot: slotKey,
         name: baseRow?.name || '',

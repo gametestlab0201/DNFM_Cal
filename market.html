@@ -1552,6 +1552,7 @@
     /* ===== 품목별 일별 시세 그래프 ===== */
     .market-history-btn{margin-top:5px;padding:4px 7px;border:1px solid rgba(213,164,71,.5);border-radius:3px;background:#21190f;color:#f1ce7a;font-size:10px;font-weight:850;text-align:left}
     .market-history-btn:hover{background:#39270f;color:#fff4d5}
+    .market-history-btn[hidden]{display:none!important}
     .history-overlay{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.96);display:flex;align-items:center;justify-content:center;padding:14px}
     .history-overlay[hidden]{display:none!important}
     .history-panel{width:min(880px,100%);max-height:92vh;overflow:auto;border:1px solid #a47a37;background:#17120d;box-shadow:0 24px 65px rgba(0,0,0,.75);padding:18px;color:#f4ead4}
@@ -1902,6 +1903,9 @@
       'use strict';
 
       const API_BASE = window.WEBAPP_URL || 'https://dnf-backend.gogo456654.workers.dev';
+      // [0509] 일별 시세 그래프 임시 비공개. 재오픈 시 true로 변경한다.
+      // 그래프/조회/관리자/서버 수집 기능은 그대로 보존한다.
+      const MARKET_PRICE_HISTORY_ENABLED = false;
       const STORAGE_PRICE_KEY = 'dnfm_market_prices_v3_auto';
       const STORAGE_BUDGET_KEY = 'dnfm_market_budget_v2';
       const STORAGE_EXCLUDED_KEY = 'dnfm_market_excluded_products_v1';
@@ -2579,7 +2583,7 @@
                     aria-label="${escapeHTML(item.name)} 경매장 가격">
                 </div>
                 ${manualPrice > 0 ? `<div class="manual-price-label">수동 입력</div><button class="manual-reset-btn js-manual-reset" type="button" data-key="${escapeHTML(key)}">자동값으로 복원</button>` : ''}
-                <button type="button" class="market-history-btn js-market-history" data-item-name="${escapeHTML(item.name)}" title="${escapeHTML(item.name)}의 일별 시세 그래프 열기">▥ 일별 시세 그래프</button>
+                <button type="button" class="market-history-btn js-market-history"${MARKET_PRICE_HISTORY_ENABLED ? '' : ' hidden disabled'} data-item-name="${escapeHTML(item.name)}" title="${escapeHTML(item.name)}의 일별 시세 그래프 열기">▥ 일별 시세 그래프</button>
               </div>
             `;
           }).join('');
@@ -3553,6 +3557,7 @@
       }
       function closeHistory(){historyOverlay.hidden=true;historyRequestId++;historyGroupRequestId++;document.body.style.overflow='';}
       productListEl.addEventListener('click',e=>{
+        if(!MARKET_PRICE_HISTORY_ENABLED)return;
         const btn=e.target.closest('.js-market-history');if(!btn)return;
         historyName=btn.dataset.itemName||'';if(!historyName)return;historyAllPoints=[];
         historyTitle.textContent=historyName+' · 일별 시세';historyDays=30;historyMetric='selectedPrice';historyMode='single';historySelected=new Set();historyGroup='';historyGroupSeries=[];historyGroupNames=[];document.getElementById('historyGroupList').innerHTML='';historyGroupControls();document.querySelector('#historyModes [data-mode="group"]').hidden=true;
