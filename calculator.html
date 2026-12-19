@@ -12640,6 +12640,93 @@ window.__userRole = window.__userRole || {
       });
     });
 
+    // 멤버십 만료 안내: PC/모바일 공통 동작. 계정별 서버 저장 + 즉시 재표시 방지.
+    function showMembershipExpiredNotice(data) {
+      if (!data?.ok || !data.withdrawn || data.withdrawNoticeDismissed) return;
+      const email = String(data.email || '').trim().toLowerCase();
+      if (!email || email.endsWith('@guest.invalid')) return;
+      const key = String(data.withdrawNoticeKey || '');
+      const localKey = key ? 'dnfm:' + key : '';
+      try {
+        if (localKey && localStorage.getItem(localKey) === '1') return;
+      } catch (_) {}
+      const shown = window.__membershipExpiredNoticeShown ||= new Set();
+      if (shown.has(email) || document.getElementById('membershipExpiredDialog')) return;
+
+      const dialog = document.createElement('dialog');
+      dialog.id = 'membershipExpiredDialog';
+      dialog.setAttribute('aria-labelledby', 'membershipExpiredTitle');
+      dialog.setAttribute('aria-describedby', 'membershipExpiredMessage');
+      dialog.innerHTML = `
+        <style>
+          #membershipExpiredDialog{box-sizing:border-box;width:min(520px,calc(100% - 28px));max-height:calc(100dvh - 28px);padding:0;margin:auto;overflow:auto;background:#191c24;color:#eee;border:1px solid #a68956;border-radius:12px;box-shadow:0 14px 55px #0009;z-index:2147483647;font:14px/1.65 system-ui,sans-serif;}
+          #membershipExpiredDialog::backdrop{background:rgba(0,0,0,.75);}
+          #membershipExpiredDialog .membership-expired-title{margin:0;padding:17px 20px;border-bottom:1px solid #625039;font-size:19px;font-weight:800;color:#f4d38b;}
+          #membershipExpiredDialog .membership-expired-message{padding:17px 20px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:keep-all;color:#e4e3df;}
+          #membershipExpiredDialog .membership-expired-footer{padding:14px 20px;border-top:1px solid #625039;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+          #membershipExpiredDialog label{display:flex;align-items:center;gap:7px;cursor:pointer;color:#ecdfc6;}
+          #membershipExpiredDialog input{accent-color:#caa05a;width:16px;height:16px;}
+          #membershipExpiredDialog button{cursor:pointer;border:1px solid #caa05a;background:#caa05a;color:#18130c;border-radius:6px;font-weight:800;padding:8px 22px;min-height:36px;}
+          #membershipExpiredDialog button:disabled{opacity:.55;cursor:wait;}
+          #membershipExpiredDialog .membership-expired-status{margin:0;padding:0 20px;color:#ffb6a0;font-size:12px;}
+          #membershipExpiredDialog .membership-expired-status:not(:empty){padding-bottom:12px;}
+          #membershipExpiredDialog.membership-expired-fallback{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);margin:0;box-shadow:0 0 0 100vmax #000b;}
+        </style>
+        <h2 class="membership-expired-title" id="membershipExpiredTitle">연구원 혜택 만료 안내</h2>
+        <div class="membership-expired-message" id="membershipExpiredMessage"></div>
+        <div class="membership-expired-footer">
+          <label><input type="checkbox" id="membershipExpiredDismiss"> 더 이상 보지 않기</label>
+          <button type="button" id="membershipExpiredClose">닫기</button>
+        </div>
+        <p class="membership-expired-status" role="status" aria-live="polite"></p>
+      `;
+      dialog.querySelector('#membershipExpiredMessage').textContent =
+        String(data.withdrawMessage || '연구원(멤버십) 혜택이 만료되어 일반 사용자 계정으로 전환되었습니다. 계산기는 계속 이용하실 수 있습니다.').trim();
+      const check = dialog.querySelector('#membershipExpiredDismiss');
+      const closeButton = dialog.querySelector('#membershipExpiredClose');
+      const status = dialog.querySelector('.membership-expired-status');
+      let saving = false;
+      const close = () => {
+        if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+        dialog.remove();
+      };
+      const handleClose = async () => {
+        if (saving) return;
+        if (!check.checked) { close(); return; }
+        saving = true;
+        check.disabled = true;
+        closeButton.disabled = true;
+        closeButton.textContent = '저장 중…';
+        status.textContent = '';
+        try {
+          const result = await apiJSON('withdraw_notice_dismiss', { expectedEmail: email });
+          if (!result?.ok || !result.dismissed) throw new Error('dismiss_failed');
+          try { if (localKey) localStorage.setItem(localKey, '1'); } catch (_) {}
+          close();
+        } catch (e) {
+          status.textContent = '설정을 저장하지 못했습니다. 다시 시도하거나 체크를 해제한 후 닫아 주세요.';
+          saving = false;
+          check.disabled = false;
+          closeButton.disabled = false;
+          closeButton.textContent = '닫기';
+        }
+      };
+      closeButton.addEventListener('click', handleClose);
+      dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        handleClose();
+      });
+      document.body.appendChild(dialog);
+      shown.add(email);
+      try {
+        dialog.showModal();
+      } catch (_) {
+        dialog.classList.add('membership-expired-fallback');
+        dialog.setAttribute('open', '');
+      }
+      closeButton.focus();
+    }
+
     async function loginPingOnce() {
   if (window.__loginPingSent && window.__loginPingResult) {
     return window.__loginPingResult;
@@ -12654,10 +12741,8 @@ window.__userRole = window.__userRole || {
       is_mobile: detectIsMobile()
     });
 
-    // ✅ ok 여부와 무관하게, 탈퇴 안내는 있으면 무조건 1회 노출
-    if (data && data.withdrawn) {
-      window.showWithdrawNoticeOnce(data.withdrawMessage || '');
-    }
+    // [3338] 멤버십 만료 안내는 권한 판정과 별개로 표시.
+    showMembershipExpiredNotice(data);
 
     if (data && data.ok) {
       const lvl = (typeof data.roleLevel === 'number') ? data.roleLevel : 0;
@@ -16128,28 +16213,6 @@ showModal($uniqueEffectModal, false);
         }
       });
     }
-
-    // ✅ 탈퇴 안내 모달 닫기
-    const $withdrawModal = document.getElementById('withdrawModal');
-    if ($withdrawModal) {
-      $withdrawModal.querySelectorAll('[data-close]').forEach(el => {
-        el.addEventListener('click', () => showModal($withdrawModal, false));
-      });
-    }
-
-    // ✅ 탈퇴 안내를 "한 번만" 띄우는 전역 함수
-    window.showWithdrawNoticeOnce = function (msg) {
-      const modal = document.getElementById('withdrawModal');
-      const box = document.getElementById('withdrawModalMsg');
-      if (!modal || !box) return;
-
-      if (window.__withdrawNoticeShown) return;
-      window.__withdrawNoticeShown = true;
-
-      box.textContent = String(msg || '해당 계정은 탈퇴 처리된 계정입니다.').trim();
-      showModal(modal, true);
-    };
-
 
     // 2740: 이전 공지사항 모달과 직인 복원, 기존 진입 호출 재활용
     window.showQuatroNoticeOnce = function () {
