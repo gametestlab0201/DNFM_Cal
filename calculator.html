@@ -4619,9 +4619,10 @@
 
     .final-damage-top {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 6px 10px;
     }
 
     /* ✅ 최종데미지 라벨 줄: 왼쪽(텍스트+i) / 오른쪽(크리/투함포) 양끝 정렬 */
@@ -12640,18 +12641,19 @@ window.__userRole = window.__userRole || {
       });
     });
 
-    // 멤버십 만료 안내: PC/모바일 공통 동작. 계정별 서버 저장 + 즉시 재표시 방지.
+    // 멤버십 만료 안내: 계정 및 탈퇴 건별 저장 + 즉시 재표시 방지.
     function showMembershipExpiredNotice(data) {
       if (!data?.ok || !data.withdrawn || data.withdrawNoticeDismissed) return;
       const email = String(data.email || '').trim().toLowerCase();
       if (!email || email.endsWith('@guest.invalid')) return;
       const key = String(data.withdrawNoticeKey || '');
       const localKey = key ? 'dnfm:' + key : '';
+      const noticeIdentity = key || email;
       try {
         if (localKey && localStorage.getItem(localKey) === '1') return;
       } catch (_) {}
       const shown = window.__membershipExpiredNoticeShown ||= new Set();
-      if (shown.has(email) || document.getElementById('membershipExpiredDialog')) return;
+      if (shown.has(noticeIdentity) || document.getElementById('membershipExpiredDialog')) return;
 
       const dialog = document.createElement('dialog');
       dialog.id = 'membershipExpiredDialog';
@@ -12699,7 +12701,15 @@ window.__userRole = window.__userRole || {
         closeButton.textContent = '저장 중…';
         status.textContent = '';
         try {
-          const result = await apiJSON('withdraw_notice_dismiss', { expectedEmail: email });
+          const result = await apiJSON('withdraw_notice_dismiss', { expectedEmail: email, expectedNoticeKey: key });
+          if (result?.error === 'withdraw_notice_changed') {
+            status.textContent = '멤버십 안내가 변경되었습니다. 체크를 해제하고 닫은 후 페이지를 새로고침해 주세요.';
+            saving = false;
+            check.disabled = false;
+            closeButton.disabled = false;
+            closeButton.textContent = '닫기';
+            return;
+          }
           if (!result?.ok || !result.dismissed) throw new Error('dismiss_failed');
           try { if (localKey) localStorage.setItem(localKey, '1'); } catch (_) {}
           close();
@@ -12717,7 +12727,7 @@ window.__userRole = window.__userRole || {
         handleClose();
       });
       document.body.appendChild(dialog);
-      shown.add(email);
+      shown.add(noticeIdentity);
       try {
         dialog.showModal();
       } catch (_) {
@@ -14162,8 +14172,6 @@ if (/[\r\n]/.test(nickname)) {
       const canUsePrePatch = window.__loginPingResult?.prePatchAllowed === true && (isSpecialUser || isResearchUser);
       if (prePatchRow) prePatchRow.style.display = canUsePrePatch ? 'inline-flex' : 'none';
       if (!canUsePrePatch && prePatchInput) prePatchInput.checked = false;
-
-
       // ✅ [전체 공개] 상단 4개 버튼은 항상 노출
       const publicBtnIds = ['btnSpecialPatch', 'btnSpecialAcc', 'btnSpecialSpec', 'btnUniqueBulk'];
       for (const id of publicBtnIds) {
@@ -32558,7 +32566,6 @@ try {
           const out = {
             ownerKey,
             window: timeKey,
-            // ✅ research_user: 백엔드 skill_uses 타임라인을 건너뛰고 모든 실제 스킬을 정확히 1회 사용
             researchOneUse: !!window.__IS_RESEARCH_USER__
           };
 
@@ -32633,6 +32640,7 @@ try {
           }).then(r => r.json());
         }
 
+        const skillPriorityRequestStarted = performance.now();
         let resCompute = await callFinalComputeOnce(id_token);
 
         // 🔄 토큰 만료(401)인 경우: 한 번만 자동 재로그인 후 재시도
@@ -32658,6 +32666,25 @@ try {
         if (!resCompute?.ok) {
           console.error('[computeViaBackend] final_compute failed:', resCompute);
           throw new Error(resCompute?.message || resCompute?.error || 'final_compute_failed');
+        }
+
+        // [3342] 기존 연구 1회 모드는 제외하고, 정식 우선순위 진단을 콘솔에 표시.
+        if (!skillUsesPayload.researchOneUse && resCompute?.usesResult?.skillPriority?.mode !== 'fixed_60s_dps_v1') {
+          throw new Error('skill_priority_backend_not_deployed');
+        }
+        if (window.__IS_SPECIAL_USER__) {
+          const diag = resCompute?.usesResult?.skillPriority || null;
+          window.__lastSkillUseResult = {
+            mode: skillUsesPayload.researchOneUse ? 'researchOneUse' : 'normal',
+            total: Number(resCompute.total || 0),
+            skillUsesMs: resCompute.elapsed?.skill_uses,
+            serverTotalMs: resCompute.elapsed?.total,
+            requestMs: Number((performance.now() - skillPriorityRequestStarted).toFixed(2)),
+            uses: resCompute.uses || {},
+            diagnostics: diag
+          };
+          console.log('[SKILL_PRIORITY]', window.__lastSkillUseResult);
+          if (diag?.rankings?.length) console.table(diag.rankings);
         }
 
         // 게시판/모바일/PC가 동일한 계산을 재현할 수 있도록
@@ -32992,7 +33019,10 @@ try {
         if (box) {
           const msg = String(e?.message || e || '');
 
-          if (msg.includes('캐릭터를 먼저')) {
+          if (msg.includes('skill_priority_backend_not_deployed')) {
+            box.textContent = '스킬 우선순위 백코드 미배포';
+            box.classList.add('status-text');
+          } else if (msg.includes('캐릭터를 먼저')) {
             box.textContent = e.message;
             box.classList.add('status-text');
           } else if (msg.includes('login_expired') || msg.includes('login_timeout') || msg.includes('relogin_timeout')) {
