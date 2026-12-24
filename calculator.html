@@ -14263,6 +14263,37 @@ if (/[\r\n]/.test(nickname)) {
       );
     }
 
+    // 무기 미장착 시 스킬 데이터 선택에만 적용. 실제 착용 무기/버프/공격 유형은 변경하지 않음.
+    function defaultSkillWeaponPc(ownerKey) {
+      const defaults = {
+        '남거너스핏파이어': '보우건',
+        '여거너스핏파이어': '자동권총',
+        '남귀검사웨펀마스터': '광검',
+        '도적로그': '단검',
+        '남거너런처': '핸드캐넌',
+        '남프리스트퇴마사': '염주',
+      };
+      const key = String(ownerKey ?? '').normalize('NFC').replace(/\s+/g, '');
+      return Object.prototype.hasOwnProperty.call(defaults, key) ? defaults[key] : '';
+    }
+    function selectSkillWeaponRowsPc(rows, ownerKey, actualWeapon) {
+      const normWeapon = v => String(v ?? '').normalize('NFC').replace(/\s+/g, '').toLowerCase();
+      const rowWeapon = r => normWeapon(r['무기종류'] ?? r.weaponKind ?? r.weaponType);
+      const defaultWeapon = defaultSkillWeaponPc(ownerKey);
+      const actual = normWeapon(actualWeapon);
+      if (!defaultWeapon) {
+        return actual ? rows.filter(r => !rowWeapon(r) || rowWeapon(r) === actual) : rows;
+      }
+      const selected = actual || normWeapon(defaultWeapon);
+      // 동일 스킬명의 현재 무기 전용 데이터 우선, 없으면 공용 데이터만 사용.
+      const name = r => String(r['스킬명'] ?? r.name ?? r.skillName ?? r['이름'] ?? '').normalize('NFC').trim();
+      const exact = new Set(rows.filter(r => rowWeapon(r) === selected).map(name).filter(Boolean));
+      return rows.filter(r => {
+        const wk = rowWeapon(r);
+        return wk === selected || (!wk && !exact.has(name(r)));
+      });
+    }
+
     // ✅ research_user: 캐릭터 선택 즉시 SP 스킬을 전부 최대레벨로 채움 (TP 제외)
     function applyResearchUserAutoMaxSkillsForCharacter() {
       if (!window.__IS_RESEARCH_USER__) return;
@@ -14278,19 +14309,10 @@ if (/[\r\n]/.test(nickname)) {
       if (!Array.isArray(src) || !src.length) return;
 
       const weaponTypeRaw = state?.selections?.weapon?.type || '';
-      const weaponType = String(weaponTypeRaw).trim();
-
-      const list = src
-        .filter(r => {
-          const charKey = String(r.charName || '').replace(/\s+/g, '');
-          const visible = String(r.show || '').trim() === '1';
-          if (charKey !== ownerKey || !visible) return false;
-
-          const rowWeapon = String(r.weaponKind || '').trim();
-          if (!rowWeapon) return true;
-          if (!weaponType) return true;
-          return rowWeapon === weaponType;
-        })
+      const list = selectSkillWeaponRowsPc(src.filter(r => {
+        const charKey = String(r.charName || '').replace(/\s+/g, '');
+        return charKey === ownerKey && String(r.show || '').trim() === '1';
+      }), ownerKey, weaponTypeRaw)
         .map((r, idx) => ({
           id: 'SK_' + idx + '_' + (r.name || ''),
           name: r.name || '',
@@ -16789,31 +16811,12 @@ showModal($uniqueEffectModal, false);
         return;
       }
 
-      // (2-1) 현재 착용 무기 종류 (보우건 / 머스켓 등)
+      // [3343] 미장착 기본 무기 / 실제 무기 전용 / 공용 스킬 필터 통일.
       const weaponTypeRaw = state?.selections?.weapon?.type || '';
-      const weaponType = String(weaponTypeRaw).trim();
-
-      // (3) ownerKey + 노출여부 + (무기종류) 필터링 후 매핑
-      const list = src
-        .filter(r => {
-          const charKey = String(r.charName || '').replace(/\s+/g, '');
-          const visible = String(r.show || '').trim() === '1';
-          if (charKey !== ownerKey || !visible) return false;
-
-          // ★ 추가: 무기종류 필터
-          //  - weaponKind 비어 있으면 → 모든 무기에서 공통으로 사용 (그대로 노출)
-          //  - weaponKind가 있으면 → 현재 무기 종류와 일치할 때만 노출
-          const rowWeapon = String(r.weaponKind || '').trim();
-
-          // 공통 스킬(무기종류 공란)은 항상 표시
-          if (!rowWeapon) return true;
-
-          // 아직 무기를 안 골랐다면 일단 다 보여준다 (원래처럼)
-          if (!weaponType) return true;
-
-          // 무기종류가 지정된 스킬은 현재 무기종류와 일치하는 것만
-          return rowWeapon === weaponType;
-        })
+      const list = selectSkillWeaponRowsPc(src.filter(r => {
+        const charKey = String(r.charName || '').replace(/\s+/g, '');
+        return charKey === ownerKey && String(r.show || '').trim() === '1';
+      }), ownerKey, weaponTypeRaw)
         .map((r, idx) => {
           const rawKind = String(
             r.kind ??
@@ -30207,20 +30210,12 @@ try {
           ? window.CORE.lists['skill:list']
           : [];
 
-        let rows = skillSheet
-          .filter(r => {
-            const rowOwner = String(r?.charName || r?.['캐릭터명'] || '')
-              .replace(/\s+/g, '')
-              .normalize('NFC');
-            if (ownerKey && rowOwner !== ownerKey) return false;
-
-            const visible = String(r?.show ?? r?.['노출여부'] ?? '1').trim() === '1';
-            if (!visible) return false;
-
-            const rowWeapon = String(r?.weaponKind ?? r?.['무기종류'] ?? '').trim();
-            if (!rowWeapon || !weaponType) return true;
-            return rowWeapon === weaponType;
-          })
+        let rows = selectSkillWeaponRowsPc(skillSheet.filter(r => {
+          const rowOwner = String(r?.charName || r?.['캐릭터명'] || '')
+            .replace(/\s+/g, '').normalize('NFC');
+          if (ownerKey && rowOwner !== ownerKey) return false;
+          return String(r?.show ?? r?.['노출여부'] ?? '1').trim() === '1';
+        }), ownerKey, weaponType)
           .map((r, index) => ({
             name: String(r?.name ?? r?.['스킬명'] ?? '').trim(),
             img: String(r?.image ?? r?.['이미지'] ?? '').trim(),
